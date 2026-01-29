@@ -1,0 +1,1 @@
+I need to create custom jsoup parsing per url domain. Integrate with crawlpolicy, make sure I can save it. I also need to ensure each crawl stays within the domain it started on.
