@@ -21,6 +21,19 @@ public class CrawlPolicy {
 
     private String url;
 
+    /**
+     * Base domain (e.g. "bbc.co.uk") used to restrict a crawl to the domain it started on.
+     * If null, the crawler will derive it from the start URL at runtime.
+     */
+    @Column(name = "allowed_domain", length = 255)
+    private String allowedDomain;
+
+    /**
+     * JSON representation of {@link com.example.scrape.crawler.ParsingConfig}.
+     */
+    @Column(name = "parsing_config", columnDefinition = "TEXT")
+    private String parsingConfig;
+
     @Column(name = "next_crawl")
     private LocalDateTime nextCrawl;
 
@@ -62,6 +75,8 @@ public class CrawlPolicy {
 
         // Initialize scheduled URL fields if provided
         this.url = builder.url;
+        this.allowedDomain = builder.allowedDomain;
+        this.parsingConfig = builder.parsingConfig;
         this.baseIntervalHours = builder.baseIntervalHours;
         this.currentIntervalHours = builder.currentIntervalHours;
         this.nextCrawl = builder.nextCrawl != null ? builder.nextCrawl : LocalDateTime.now();
@@ -96,6 +111,12 @@ public class CrawlPolicy {
 
     public String getUrl() { return url; }
     public void setUrl(String url) { this.url = url; }
+
+    public String getAllowedDomain() { return allowedDomain; }
+    public void setAllowedDomain(String allowedDomain) { this.allowedDomain = allowedDomain; }
+
+    public String getParsingConfig() { return parsingConfig; }
+    public void setParsingConfig(String parsingConfig) { this.parsingConfig = parsingConfig; }
 
 
 
@@ -134,6 +155,8 @@ public class CrawlPolicy {
 
         // Scheduling fields
         private String url;
+        private String allowedDomain;
+        private String parsingConfig;
         private Integer baseIntervalHours = 24;
         private Integer currentIntervalHours = 24;
         private Integer maxCrawls = Integer.MAX_VALUE;
@@ -171,6 +194,16 @@ public class CrawlPolicy {
         // Scheduling builder methods
         public Builder url(String url) {
             this.url = url;
+            return this;
+        }
+
+        public Builder allowedDomain(String allowedDomain) {
+            this.allowedDomain = allowedDomain;
+            return this;
+        }
+
+        public Builder parsingConfig(String parsingConfig) {
+            this.parsingConfig = parsingConfig;
             return this;
         }
 

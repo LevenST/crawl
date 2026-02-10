@@ -51,6 +51,9 @@ public class CrawlerScheduler {
                 // Create appropriate policy for this scheduled crawl
                 CrawlPolicy policy = new CrawlPolicy.Builder()
                         .maxArticles(crawlPolicy.isFirstCrawl() ? 50 : 20)
+                        .firstCrawl(crawlPolicy.isFirstCrawl())
+                        .allowedDomain(crawlPolicy.getAllowedDomain())
+                        .parsingConfig(crawlPolicy.getParsingConfig())
                         .build();
 
                 List<Article> articles = webCrawler.crawl(crawlPolicy.getUrl(), policy);

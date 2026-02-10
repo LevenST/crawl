@@ -2,6 +2,7 @@ package com.example.scrape.service;
 
 import com.example.scrape.crawler.CrawlPolicy;
 import com.example.scrape.repository.CrawlPolicyRepository;
+import com.example.scrape.util.UrlDomainUtils;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -37,20 +38,58 @@ public class DynamicSchedulingService {
      * @return The created or updated CrawlPolicy
      */
     public CrawlPolicy addOrUpdateUrl(String url, Integer baseIntervalHours, Integer maxCrawls) {
+        return addOrUpdateUrl(url, baseIntervalHours, maxCrawls, null, null);
+    }
+
+    /**
+     * Adds/updates a URL scheduling policy and persists domain-specific parsing configuration.
+     *
+     * @param allowedDomain Base domain restriction (e.g. "bbc.co.uk"). If null/blank, derived from {@code url}.
+     * @param parsingConfig JSON string representing {@code ParsingConfig}. If null, keeps existing value.
+     */
+    public CrawlPolicy addOrUpdateUrl(
+            String url,
+            Integer baseIntervalHours,
+            Integer maxCrawls,
+            String allowedDomain,
+            String parsingConfig
+    ) {
         Optional<CrawlPolicy> existing = crawlPolicyRepository.findByUrl(url);
+        String derivedAllowedDomain = allowedDomain;
+        if (derivedAllowedDomain == null || derivedAllowedDomain.isBlank()) {
+            derivedAllowedDomain = UrlDomainUtils.baseDomainFromUrl(url).orElse(null);
+        }
 
         if (existing.isPresent()) {
             CrawlPolicy crawlPolicy = existing.get();
-            
-            crawlPolicy.setBaseIntervalHours(baseIntervalHours);
+
+            Integer intervalToUse = baseIntervalHours != null ? baseIntervalHours : crawlPolicy.getBaseIntervalHours();
+            if (intervalToUse == null) intervalToUse = 24;
+
+            crawlPolicy.setBaseIntervalHours(intervalToUse);
             // Reset current interval to base interval when updating
-            crawlPolicy.setCurrentIntervalHours(baseIntervalHours);
+            crawlPolicy.setCurrentIntervalHours(intervalToUse);
+
+            if ((crawlPolicy.getAllowedDomain() == null || crawlPolicy.getAllowedDomain().isBlank())
+                    && derivedAllowedDomain != null && !derivedAllowedDomain.isBlank()) {
+                crawlPolicy.setAllowedDomain(derivedAllowedDomain);
+            } else if (allowedDomain != null && !allowedDomain.isBlank()) {
+                // explicit update
+                crawlPolicy.setAllowedDomain(UrlDomainUtils.normalizeHostToBaseDomain(allowedDomain));
+            }
+
+            if (parsingConfig != null) {
+                crawlPolicy.setParsingConfig(parsingConfig);
+            }
 
             return crawlPolicyRepository.save(crawlPolicy);
         } else {
+            Integer intervalToUse = baseIntervalHours != null ? baseIntervalHours : 24;
             CrawlPolicy newPolicy = new CrawlPolicy.Builder()
                     .url(url)
-                    .baseIntervalHours(baseIntervalHours)
+                    .allowedDomain(derivedAllowedDomain)
+                    .parsingConfig(parsingConfig)
+                    .baseIntervalHours(intervalToUse)
                     .nextCrawl(LocalDateTime.now())
                     .build();
 

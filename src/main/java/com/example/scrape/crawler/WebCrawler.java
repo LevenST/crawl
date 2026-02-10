@@ -7,6 +7,8 @@ import com.example.scrape.repository.RecrawledURLRepository;
 import com.example.scrape.service.ArticleClassifierService;
 import com.example.scrape.service.ContentChangeDetectionService;
 import com.example.scrape.service.RecrawlService;
+import com.example.scrape.util.UrlDomainUtils;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.jsoup.Jsoup;
 import org.jsoup.nodes.Document;
 import org.jsoup.nodes.Element;
@@ -33,6 +35,9 @@ public class WebCrawler {
     private int articleCount;
     private List<Article> acceptedArticles = new ArrayList<>();
     private CrawlPolicy policy;
+    private String allowedBaseDomain;
+    private ParsingConfig parsingConfig;
+    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
 
     @Autowired
     private ContentChangeDetectionService contentChangeDetectionService;
@@ -48,6 +53,16 @@ public class WebCrawler {
 
     public List<Article> crawl(String startUrl, CrawlPolicy policy) throws IOException {
         this.policy = policy;
+        this.allowedBaseDomain = policy.getAllowedDomain();
+        if (this.allowedBaseDomain == null || this.allowedBaseDomain.isBlank()) {
+            this.allowedBaseDomain = UrlDomainUtils.baseDomainFromUrl(startUrl).orElse("");
+            if (!this.allowedBaseDomain.isBlank()) {
+                this.policy.setAllowedDomain(this.allowedBaseDomain);
+            }
+        } else {
+            this.allowedBaseDomain = UrlDomainUtils.normalizeHostToBaseDomain(this.allowedBaseDomain);
+        }
+        this.parsingConfig = parseParsingConfig(policy.getParsingConfig());
         this.currentDepth = 0;
         this.articleCount = 0;
         this.acceptedArticles.clear();
@@ -74,7 +89,7 @@ public class WebCrawler {
         System.out.println("Starting crawl with firstCrawl=" + isFirstCrawl + " for URL: " + startUrl);
 
         try {
-            crawlRecursive(startUrl, 0);
+            crawlRecursive(UrlDomainUtils.normalizeUrl(startUrl), 0);
 
             // Update recrawl statistics only if this was a recrawl (has existing article)
             if (recrawledURL != null) {
@@ -119,19 +134,30 @@ public class WebCrawler {
     }
 
     private void crawlRecursive(String url, int depth) throws IOException {
+        url = UrlDomainUtils.normalizeUrl(url);
+        if (url == null) return;
+        if (!UrlDomainUtils.isHttpUrl(url)) return;
+        if (!allowedBaseDomain.isBlank() && !UrlDomainUtils.isWithinBaseDomain(url, allowedBaseDomain)) return;
         if (shouldStopCrawling(depth)) return;
         if (visitedUrls.contains(url)) return;
 
         visitedUrls.add(url);
 
         try {
-            Document doc = Jsoup.connect(url).get();
-            if (articleClassifier.classifyArticle(url, doc.title())) {
-                // Extract content for change detection
-                String content = doc.body().text();
+            if (!robotsTxtHandler.isAllowed(url)) return;
 
+            Document doc = Jsoup.connect(url)
+                    .userAgent("ScrapeBot/1.0")
+                    .timeout(10000)
+                    .get();
+
+            String extractedTitle = extractTitle(doc);
+            String extractedContent = extractContent(doc);
+
+            if (articleClassifier.classifyArticle(url, extractedTitle)) {
+                // Extract content for change detection
                 // Use content change detection service to process the article
-                Article article = contentChangeDetectionService.processArticle(url, doc.title(), content);
+                Article article = contentChangeDetectionService.processArticle(url, extractedTitle, extractedContent);
 
                 // Only count as "new" if it's actually a new article (not an update)
                 if (article.getCreatedAt().isAfter(article.getUpdatedAt().minusMinutes(1))) {
@@ -140,9 +166,12 @@ public class WebCrawler {
                 }
             }
 
-            Elements links = doc.select("a[href]");
+            Elements links = extractLinks(doc);
             for (Element link : links) {
-                String absUrl = link.attr("abs:href");
+                String absUrl = UrlDomainUtils.normalizeUrl(link.attr("abs:href"));
+                if (absUrl == null) continue;
+                if (!UrlDomainUtils.isHttpUrl(absUrl)) continue;
+                if (!allowedBaseDomain.isBlank() && !UrlDomainUtils.isWithinBaseDomain(absUrl, allowedBaseDomain)) continue;
                 if (!visitedUrls.contains(absUrl) && !discoveredUrls.contains(absUrl)) {
                     discoveredUrls.add(absUrl);
                     if (robotsTxtHandler.isAllowed(absUrl)) {
@@ -165,5 +194,74 @@ public class WebCrawler {
             return true;
         }
         return false;
+    }
+
+    private ParsingConfig parseParsingConfig(String json) {
+        if (json == null || json.isBlank()) return new ParsingConfig();
+        try {
+            ParsingConfig cfg = OBJECT_MAPPER.readValue(json, ParsingConfig.class);
+            return cfg != null ? cfg : new ParsingConfig();
+        } catch (Exception e) {
+            // Invalid config should not break crawling; fall back to defaults.
+            return new ParsingConfig();
+        }
+    }
+
+    private String extractTitle(Document doc) {
+        if (parsingConfig != null) {
+            String sel = parsingConfig.getTitleSelector();
+            if (sel != null && !sel.isBlank()) {
+                Element el = doc.selectFirst(sel);
+                if (el != null) {
+                    String text = el.text();
+                    if (text != null && !text.isBlank()) return text;
+                }
+            }
+        }
+        return doc.title();
+    }
+
+    private String extractContent(Document doc) {
+        Element contentEl = null;
+        if (parsingConfig != null) {
+            String sel = parsingConfig.getContentSelector();
+            if (sel != null && !sel.isBlank()) {
+                contentEl = doc.selectFirst(sel);
+            }
+        }
+        if (contentEl == null) {
+            contentEl = doc.body();
+        }
+        if (contentEl == null) return "";
+
+        if (parsingConfig != null && parsingConfig.getRemoveSelectors() != null) {
+            for (String removeSel : parsingConfig.getRemoveSelectors()) {
+                if (removeSel == null || removeSel.isBlank()) continue;
+                contentEl.select(removeSel).remove();
+            }
+        }
+        return contentEl.text();
+    }
+
+    private Elements extractLinks(Document doc) {
+        String linkSelector = "a[href]";
+        String linkScopeSelector = null;
+
+        if (parsingConfig != null) {
+            if (parsingConfig.getLinkSelector() != null && !parsingConfig.getLinkSelector().isBlank()) {
+                linkSelector = parsingConfig.getLinkSelector();
+            }
+            if (parsingConfig.getLinkScopeSelector() != null && !parsingConfig.getLinkScopeSelector().isBlank()) {
+                linkScopeSelector = parsingConfig.getLinkScopeSelector();
+            }
+        }
+
+        if (linkScopeSelector != null) {
+            Element scope = doc.selectFirst(linkScopeSelector);
+            if (scope != null) {
+                return scope.select(linkSelector);
+            }
+        }
+        return doc.select(linkSelector);
     }
 } 
